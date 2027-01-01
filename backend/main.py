@@ -6,23 +6,35 @@ from pydantic import BaseModel, Field
 
 app = FastAPI(
     title="NEXUS AI Backend",
-    version="1.1.0"
+    version="1.2.0"
 )
 
-ZAKA_API_KEY = os.getenv("ZAKA_API_KEY")
-ZAKA_BASE_URL = "https://zaka.la/v1"
-ZAKA_MODEL = os.getenv("ZAKA_MODEL", "zaka-fast")
+BASE_URL = "https://zaka.la/v1"
+
+API_KEY = os.getenv("ZAKA_API_KEY")
+DEFAULT_MODEL = os.getenv("ZAKA_MODEL", "")
+
+
+def get_headers():
+    return {
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json"
+    }
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=8000)
+    message: str = Field(
+        min_length=1,
+        max_length=8000
+    )
 
 
 @app.get("/")
 def home():
     return {
         "app": "NEXUS AI",
-        "status": "online"
+        "status": "online",
+        "version": "1.2.0"
     }
 
 
@@ -34,22 +46,71 @@ def health():
     }
 
 
+@app.get("/models")
+async def get_models():
+
+    if not API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="API key belum dikonfigurasi."
+        )
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=30
+        ) as client:
+
+            response = await client.get(
+                f"{BASE_URL}/models",
+                headers=get_headers()
+            )
+
+            response.raise_for_status()
+            result = response.json()
+
+        models = [
+            item["id"]
+            for item in result.get("data", [])
+            if isinstance(item, dict)
+            and item.get("id")
+        ]
+
+        return {
+            "success": True,
+            "count": len(models),
+            "models": models
+        }
+
+    except httpx.HTTPStatusError:
+        raise HTTPException(
+            status_code=502,
+            detail="Gagal mengambil daftar model Zaka."
+        )
+
+    except (httpx.RequestError, ValueError):
+        raise HTTPException(
+            status_code=502,
+            detail="Koneksi ke Zaka gagal."
+        )
+
+
 @app.post("/chat")
 async def chat(request: ChatRequest):
 
-    if not ZAKA_API_KEY:
+    if not API_KEY:
         raise HTTPException(
             status_code=503,
-            detail="AI API belum dikonfigurasi."
+            detail="API key belum dikonfigurasi."
         )
 
-    headers = {
-        "Authorization": f"Bearer {ZAKA_API_KEY}",
-        "Content-Type": "application/json"
-    }
+    if not DEFAULT_MODEL:
+        raise HTTPException(
+            status_code=503,
+            detail="Model AI belum dipilih."
+        )
 
     payload = {
-        "model": ZAKA_MODEL,
+        "model": DEFAULT_MODEL,
         "messages": [
             {
                 "role": "system",
@@ -65,39 +126,48 @@ async def chat(request: ChatRequest):
                 "content": request.message
             }
         ],
-        "stream": False
+        "stream": False,
+        "max_tokens": 512
     }
 
     try:
         async with httpx.AsyncClient(
-            timeout=60.0
+            timeout=60
         ) as client:
 
             response = await client.post(
-                f"{ZAKA_BASE_URL}/chat/completions",
-                headers=headers,
+                f"{BASE_URL}/chat/completions",
+                headers=get_headers(),
                 json=payload
             )
 
             response.raise_for_status()
             result = response.json()
 
-        answer = result["choices"][0]["message"]["content"]
+        answer = (
+            result["choices"][0]
+            ["message"]["content"]
+        )
 
         return {
             "success": True,
             "reply": answer,
-            "model": ZAKA_MODEL
+            "model": DEFAULT_MODEL
         }
 
-    except httpx.HTTPStatusError as error:
+    except httpx.HTTPStatusError:
         raise HTTPException(
             status_code=502,
-            detail="Penyedia AI menolak permintaan. Periksa konfigurasi API."
+            detail="Permintaan AI gagal. Periksa model, saldo, dan izin API."
         )
 
-    except (httpx.RequestError, KeyError, IndexError):
+    except (
+        httpx.RequestError,
+        KeyError,
+        IndexError,
+        TypeError
+    ):
         raise HTTPException(
             status_code=502,
-            detail="Gagal mendapatkan jawaban dari layanan AI."
+            detail="Gagal mendapatkan jawaban AI."
         )
